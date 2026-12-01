@@ -1,11 +1,17 @@
 import json
 import os
 import shutil
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import stac_geoparquet as stac_gp
+from pystac import Collection, Extent, SpatialExtent, TemporalExtent
+from shapely.geometry import Point
 
+from eodash_catalog.endpoints import _populate_raw_source_collection
 from eodash_catalog.utils import (
     Options,
 )
@@ -36,6 +42,30 @@ def test_options():
     )
     # cleanup output after tests finish
     shutil.rmtree(outputpath)
+
+
+def test_remote_geoparquet_mirror_omits_file_size(monkeypatch: pytest.MonkeyPatch):
+    href = "https://example.com/items.parquet"
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with pa.BufferOutputStream() as stream:
+        pq.write_table(pa.table({"datetime": [timestamp], "geometry": [Point(1, 2).wkb]}), stream)
+        content = stream.getvalue().to_pybytes()
+
+    def get_parquet(url: str) -> SimpleNamespace:
+        assert url == href
+        return SimpleNamespace(status_code=200, content=content)
+
+    monkeypatch.setattr("eodash_catalog.endpoints.requests.get", get_parquet)
+    collection = Collection("remote", "Remote GeoParquet", Extent(SpatialExtent([[-180, -90, 180, 90]]), TemporalExtent([[None, None]])))
+    options = Options(catalogspath="", collectionspath="", indicatorspath="", outputpath="", vd=False, ni=False, tn=False, gp=True, collections=[])
+
+    _populate_raw_source_collection(collection, {"id": "test"}, {"ParquetSource": href}, "remote", options)
+
+    asset = collection.to_dict()["assets"]["geoparquet"]
+    assert asset["href"] == href
+    assert asset["type"] == "application/vnd.apache.parquet"
+    assert asset["roles"] == ["collection-mirror"]
+    assert "file:size" not in asset
 
 
 def test_geoparquet_geojson_items(catalog_output_folder):
