@@ -42,7 +42,8 @@
       "EndPoint": "https://services.sentinel-hub.com",
       "Name": "Sentinel Hub WMS",
       "CollectionId": "sentinel-2-l2a",
-      "LayerId": "SENTINEL-2-L2A-TRUE-COLOR"
+      "LayerId": "SENTINEL-2-L2A-TRUE-COLOR",
+      "InstanceId": "test-instance-id"
     }
   ],
   "Process": {
