@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import isfinite
-from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 import spdx_lookup as lookup
@@ -29,7 +29,7 @@ from eodash_catalog.colormaps import (
     VEDA_COLORMAPS,
     XCUBE_COLORMAPS,
 )
-from eodash_catalog.sh_endpoint import resolve_sh_instance_id
+from eodash_catalog.sh_endpoint import build_sh_wms_url
 from eodash_catalog.utils import (
     Options,
     convert_layers_config_to_assets_configs,
@@ -1284,8 +1284,7 @@ def build_input_data_wms_link(
     raw_time_str: str,
 ) -> Link:
     url = input_config["Url"]
-    url_parts = urlsplit(url)
-    hostname = url_parts.hostname or ""
+    hostname = urlparse(url).hostname or ""
     time_dimension = raw_time_str
     if hostname in {"sentinel-hub.com", "sh.dataspace.copernicus.eu"} or hostname.endswith(".sentinel-hub.com"):
         time_delta = input_config.get("TimeDelta")
@@ -1294,13 +1293,11 @@ def build_input_data_wms_link(
         end = format_datetime_to_isostring_zulu(time_object + duration - timedelta(milliseconds=1))
         time_dimension = f"{start}/{end}"
 
-        path = url_parts.path
-        placeholder = "{SH_INSTANCE_ID_DUMMY}"
-        if placeholder in path:
-            path = path.replace(placeholder, str(resolve_sh_instance_id(endpoint_config)))
-        elif path.rstrip("/").endswith("/ogc/wms"):
-            path = f"{path.rstrip('/')}/{resolve_sh_instance_id(endpoint_config)}"
-        url = url_parts._replace(path=path).geturl()
+        url = build_sh_wms_url(
+            url,
+            custom_env_id=input_config.get("CustomSHEnvId"),
+            instance_id=endpoint_config.get("InstanceId"),
+        )
 
     return Link(
         rel="wms",

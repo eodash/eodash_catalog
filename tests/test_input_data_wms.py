@@ -1,9 +1,9 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
-from pystac import Catalog, Item
+from pystac import Catalog, Item, Link
 
 from eodash_catalog.endpoints import add_visualization_info, handle_GeoDB_endpoint, handle_tipg_endpoint
 from eodash_catalog.utils import Options
@@ -13,69 +13,29 @@ LEGACY_WMS = "https://services.sentinel-hub.com/ogc/wms/"
 INPUT_TIME = "2024-06-01T10:00:00+00:00"
 
 
-@pytest.mark.parametrize("handler", [handle_GeoDB_endpoint, handle_tipg_endpoint], ids=["geodb", "tipg"])
-@pytest.mark.parametrize(
-    ("url", "time_delta", "instance_config", "expected_url", "expected_time"),
-    [
-        pytest.param(
-            CDSE_WMS + "{SH_INSTANCE_ID_DUMMY}?service=WMS",
-            15,
-            {"CustomSHEnvId": "CDSE_TEST", "InstanceId": "configured-id"},
-            CDSE_WMS + "custom-id?service=WMS",
-            "2024-06-01T10:00:00Z/2024-06-01T10:14:59Z",
-            id="cdse-custom-instance-and-time-delta",
-        ),
-        pytest.param(
-            LEGACY_WMS,
-            None,
-            {"InstanceId": "configured-id"},
-            LEGACY_WMS + "configured-id",
-            "2024-06-01T10:00:00Z/2024-06-02T09:59:59Z",
-            id="legacy-configured-instance",
-        ),
-        pytest.param(
-            LEGACY_WMS,
-            None,
-            {},
-            LEGACY_WMS + "default-id",
-            "2024-06-01T10:00:00Z/2024-06-02T09:59:59Z",
-            id="legacy-default-instance",
-        ),
-        pytest.param(
-            "https://maps.example.com/wms?source=sentinel-hub.com",
-            None,
-            {},
-            "https://maps.example.com/wms?source=sentinel-hub.com",
-            INPUT_TIME,
-            id="ordinary-wms",
-        ),
-    ],
-)
-def test_input_data_wms_link(monkeypatch, handler, url, time_delta, instance_config, expected_url, expected_time):
-    monkeypatch.setenv("SH_INSTANCE_ID", "default-id")
-    monkeypatch.setenv("SH_INSTANCE_ID_CDSE_TEST", "custom-id")
-    input_config = {"Identifier": "observation", "Url": url, "Type": "WMS", "Layers": "test-layer"}
-    if time_delta is not None:
-        input_config["TimeDelta"] = time_delta
+def _get_input_data_wms_links(monkeypatch, handler, input_data: list[dict], instance_config: dict) -> dict[str, Link]:
     endpoint_config = {
         "EndPoint": "https://data.example.com/",
         "Name": "GeoDB" if handler == handle_GeoDB_endpoint else "tipg",
         "Database": "test",
         "CollectionId": "observations",
-        "InputData": [input_config],
+        "InputData": input_data,
         **instance_config,
     }
     collection_config = {"Name": "test", "Title": "Observations", "Description": "Test observations", "Locations": True}
     location = {"aoi": "52.13,13.09", "aoi_id": "AOI", "city": "Berlin", "country": "DE"}
-    observation = {"time": INPUT_TIME, "input_data": "observation"}
+    observations = [
+        {"time": (datetime.fromisoformat(INPUT_TIME) + timedelta(days=index)).isoformat(), "input_data": mapping["Identifier"]}
+        for index, mapping in enumerate(input_data)
+    ]
 
     def mock_get(url: str) -> Mock:
         if url.endswith("/collections/observations_geometries/items"):
             return Mock(status_code=200, json=Mock(return_value=[location]))
         if "/collections/observations_timeseries_by_id/items?target_id=AOI&" in url:
-            return Mock(status_code=200, json=Mock(return_value=[observation]))
+            return Mock(status_code=200, json=Mock(return_value=observations))
         if url.startswith("https://data.example.com/test_observations?select="):
-            return Mock(status_code=200, text=json.dumps([{**location, **observation}]))
+            return Mock(status_code=200, text=json.dumps([{**location, **observation} for observation in observations]))
         raise AssertionError(f"Unexpected request: {url}")
 
     monkeypatch.setattr("eodash_catalog.endpoints.requests.get", mock_get)
@@ -87,12 +47,84 @@ def test_input_data_wms_link(monkeypatch, handler, url, time_delta, instance_con
         catalog=Catalog(id="test_root", description="root"),
         options=Options("unused", "unused", "unused", "unused", vd=None, ni=None, tn=None, gp=False, collections=[]),
     )
+    links = {}
+    for item in collection.get_child("AOI").get_items():
+        [link] = item.get_links("wms")
+        assert link.title is not None
+        links[link.title] = link
+    return links
 
-    [item] = collection.get_child("AOI").get_items()
-    [link] = item.get_links("wms")
+
+@pytest.mark.parametrize("handler", [handle_GeoDB_endpoint, handle_tipg_endpoint], ids=["geodb", "tipg"])
+@pytest.mark.parametrize(
+    ("url", "instance_config", "expected_url", "expected_time"),
+    [
+        pytest.param(
+            LEGACY_WMS,
+            {"InstanceId": "configured-id"},
+            LEGACY_WMS + "configured-id",
+            "2024-06-01T10:00:00Z/2024-06-02T09:59:59Z",
+            id="legacy-configured-instance",
+        ),
+        pytest.param(
+            LEGACY_WMS,
+            {},
+            LEGACY_WMS + "default-id",
+            "2024-06-01T10:00:00Z/2024-06-02T09:59:59Z",
+            id="legacy-default-instance",
+        ),
+        pytest.param(
+            "https://maps.example.com/wms?source=sentinel-hub.com",
+            {},
+            "https://maps.example.com/wms?source=sentinel-hub.com",
+            INPUT_TIME,
+            id="ordinary-wms",
+        ),
+    ],
+)
+def test_input_data_wms_link(monkeypatch, handler, url, instance_config, expected_url, expected_time):
+    monkeypatch.setenv("SH_INSTANCE_ID", "default-id")
+    input_config = {"Identifier": "observation", "Url": url, "Type": "WMS", "Layers": "test-layer"}
+
+    link = _get_input_data_wms_links(monkeypatch, handler, [input_config], instance_config)["observation"]
     assert link.target == expected_url
     assert link.extra_fields["wms:layers"] == ["test-layer"]
     assert link.extra_fields["wms:dimensions"] == {"TIME": expected_time}
+
+
+@pytest.mark.parametrize("handler", [handle_GeoDB_endpoint, handle_tipg_endpoint], ids=["geodb", "tipg"])
+def test_input_data_mappings_use_independent_custom_instances(monkeypatch, handler):
+    monkeypatch.setenv("SH_INSTANCE_ID_PRIMARY", "primary-id")
+    monkeypatch.setenv("SH_INSTANCE_ID_SECONDARY", "secondary-id")
+    monkeypatch.setenv("SH_INSTANCE_ID_RESOURCE", "resource-id")
+    input_data = [
+        {
+            "Identifier": "primary",
+            "Url": "https://sh.dataspace.copernicus.eu",
+            "Type": "WMS",
+            "Layers": "primary-layer",
+            "CustomSHEnvId": "PRIMARY",
+            "TimeDelta": 15,
+        },
+        {
+            "Identifier": "secondary",
+            "Url": CDSE_WMS,
+            "Type": "WMS",
+            "Layers": "secondary-layer",
+            "CustomSHEnvId": "SECONDARY",
+        },
+        {"Identifier": "default", "Url": CDSE_WMS, "Type": "WMS", "Layers": "default-layer"},
+    ]
+
+    links = _get_input_data_wms_links(monkeypatch, handler, input_data, {"InstanceId": "configured-id", "CustomSHEnvId": "RESOURCE"})
+
+    assert {name: link.target for name, link in links.items()} == {
+        "primary": CDSE_WMS + "primary-id",
+        "secondary": CDSE_WMS + "secondary-id",
+        "default": CDSE_WMS + "configured-id",
+    }
+    assert links["primary"].extra_fields["wms:dimensions"] == {"TIME": "2024-06-01T10:00:00Z/2024-06-01T10:14:59Z"}
+    assert links["secondary"].extra_fields["wms:dimensions"] == {"TIME": "2024-06-02T10:00:00Z/2024-06-03T09:59:59Z"}
 
 
 def test_cdse_visualization_uses_custom_instance_id(monkeypatch):
@@ -100,7 +132,7 @@ def test_cdse_visualization_uses_custom_instance_id(monkeypatch):
     item = Item(id="test", geometry=None, bbox=None, datetime=datetime.fromisoformat(INPUT_TIME), properties={})
     endpoint_config = {
         "Name": "Sentinel Hub WMS",
-        "EndPoint": CDSE_WMS + "{SH_INSTANCE_ID_DUMMY}",
+        "EndPoint": "https://sh.dataspace.copernicus.eu/api/v1/catalog/1.0.0/",
         "LayerId": "test-layer",
         "InstanceId": "configured-id",
         "CustomSHEnvId": "CDSE_TEST",

@@ -20,7 +20,7 @@ from shapely import wkt
 from shapely.geometry import mapping, shape
 from structlog import get_logger
 
-from eodash_catalog.sh_endpoint import get_SH_token, resolve_sh_instance_id
+from eodash_catalog.sh_endpoint import build_sh_wms_url, get_SH_token
 from eodash_catalog.stac_handling import (
     add_authentication,
     add_base_overlay_info,
@@ -1103,7 +1103,6 @@ def add_visualization_info(
         extra_fields["attribution"] = endpoint_config["Attribution"]
     # add extension reference
     if endpoint_config["Name"] == "Sentinel Hub" or endpoint_config["Name"] == "Sentinel Hub WMS":
-        instance_id = resolve_sh_instance_id(endpoint_config)
         extra_fields.update(
             {
                 "wms:layers": [endpoint_config["LayerId"]],
@@ -1129,10 +1128,13 @@ def add_visualization_info(
 
         if dimensions != {}:
             extra_fields["wms:dimensions"] = dimensions
-        endpoint_url_parts = urlparse(endpoint_config["EndPoint"])
         link = Link(
             rel="wms",
-            target=f"https://{endpoint_url_parts.netloc}/ogc/wms/{instance_id}",
+            target=build_sh_wms_url(
+                endpoint_config["EndPoint"],
+                custom_env_id=endpoint_config.get("CustomSHEnvId"),
+                instance_id=endpoint_config.get("InstanceId"),
+            ),
             media_type=(endpoint_config.get("MimeType", "image/png")),
             title=collection_config["Title"],
             extra_fields=extra_fields,

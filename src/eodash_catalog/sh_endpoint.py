@@ -8,10 +8,12 @@ from requests_oauthlib import OAuth2Session
 _token_cache: dict[str, dict] = {}
 
 
-def resolve_sh_instance_id(endpoint_config: dict) -> str | None:
-    if env_id := endpoint_config.get("CustomSHEnvId"):
-        return os.getenv(f"SH_INSTANCE_ID_{env_id}")
-    return endpoint_config.get("InstanceId") or os.getenv("SH_INSTANCE_ID")
+def build_sh_wms_url(url: str, *, custom_env_id: str | None, instance_id: str | None) -> str:
+    if custom_env_id:
+        instance_id = os.getenv(f"SH_INSTANCE_ID_{custom_env_id}")
+    elif not instance_id:
+        instance_id = os.getenv("SH_INSTANCE_ID")
+    return f"https://{urlparse(url).netloc}/ogc/wms/{instance_id}"
 
 
 def get_SH_token(endpoint_config: dict) -> str:
