@@ -8,6 +8,12 @@ from requests_oauthlib import OAuth2Session
 _token_cache: dict[str, dict] = {}
 
 
+def resolve_sh_instance_id(endpoint_config: dict) -> str | None:
+    if env_id := endpoint_config.get("CustomSHEnvId"):
+        return os.getenv(f"SH_INSTANCE_ID_{env_id}")
+    return endpoint_config.get("InstanceId") or os.getenv("SH_INSTANCE_ID")
+
+
 def get_SH_token(endpoint_config: dict) -> str:
     # Your client credentials
     client_id = os.getenv("SH_CLIENT_ID", "")
