@@ -1281,11 +1281,11 @@ def build_input_data_wms_link(
     input_config: dict,
     endpoint_config: dict,
     time_object: datetime,
-    raw_time_str: str,
+    raw_time_str: str | None = None,
 ) -> Link:
     url = input_config["Url"]
     hostname = urlparse(url).hostname or ""
-    time_dimension = raw_time_str
+    time_dimension = raw_time_str or format_datetime_to_isostring_zulu(time_object)
     if hostname in {"sentinel-hub.com", "sh.dataspace.copernicus.eu"} or hostname.endswith(".sentinel-hub.com"):
         time_delta = input_config.get("TimeDelta")
         duration = timedelta(minutes=time_delta) if time_delta is not None else timedelta(days=1)
@@ -1296,7 +1296,7 @@ def build_input_data_wms_link(
         url = build_sh_wms_url(
             url,
             custom_env_id=input_config.get("CustomSHEnvId"),
-            instance_id=endpoint_config.get("InstanceId"),
+            instance_id=input_config.get("InstanceId") or endpoint_config.get("InstanceId"),
         )
 
     return Link(

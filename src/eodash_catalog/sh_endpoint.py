@@ -8,12 +8,21 @@ from requests_oauthlib import OAuth2Session
 _token_cache: dict[str, dict] = {}
 
 
-def build_sh_wms_url(url: str, *, custom_env_id: str | None, instance_id: str | None) -> str:
+def build_sh_wms_url(url: str, *, custom_env_id: str | None = None, instance_id: str | None = None) -> str:
+    netloc = urlparse(url).netloc
+    if not netloc:
+        raise ValueError(f"Invalid URL for Sentinel Hub WMS: '{url}'")
+
     if custom_env_id:
         instance_id = os.getenv(f"SH_INSTANCE_ID_{custom_env_id}")
+        if not instance_id:
+            raise ValueError(f"Missing required environment variable 'SH_INSTANCE_ID_{custom_env_id}'")
     elif not instance_id:
         instance_id = os.getenv("SH_INSTANCE_ID")
-    return f"https://{urlparse(url).netloc}/ogc/wms/{instance_id}"
+        if not instance_id:
+            raise ValueError("Missing required Sentinel Hub instance ID: provide instance_id or set 'SH_INSTANCE_ID'")
+
+    return f"https://{netloc}/ogc/wms/{instance_id}"
 
 
 def get_SH_token(endpoint_config: dict) -> str:

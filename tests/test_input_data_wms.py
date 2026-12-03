@@ -1,11 +1,13 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
 from pystac import Catalog, Item, Link
 
 from eodash_catalog.endpoints import add_visualization_info, handle_GeoDB_endpoint, handle_tipg_endpoint
+from eodash_catalog.sh_endpoint import build_sh_wms_url
+from eodash_catalog.stac_handling import build_input_data_wms_link
 from eodash_catalog.utils import Options
 
 CDSE_WMS = "https://sh.dataspace.copernicus.eu/ogc/wms/"
@@ -113,6 +115,13 @@ def test_input_data_mappings_use_independent_custom_instances(monkeypatch, handl
             "Layers": "secondary-layer",
             "CustomSHEnvId": "SECONDARY",
         },
+        {
+            "Identifier": "mapping_instance",
+            "Url": CDSE_WMS,
+            "Type": "WMS",
+            "Layers": "mapping-instance-layer",
+            "InstanceId": "mapping-instance-id",
+        },
         {"Identifier": "default", "Url": CDSE_WMS, "Type": "WMS", "Layers": "default-layer"},
     ]
 
@@ -121,6 +130,7 @@ def test_input_data_mappings_use_independent_custom_instances(monkeypatch, handl
     assert {name: link.target for name, link in links.items()} == {
         "primary": CDSE_WMS + "primary-id",
         "secondary": CDSE_WMS + "secondary-id",
+        "mapping_instance": CDSE_WMS + "mapping-instance-id",
         "default": CDSE_WMS + "configured-id",
     }
     assert links["primary"].extra_fields["wms:dimensions"] == {"TIME": "2024-06-01T10:00:00Z/2024-06-01T10:14:59Z"}
@@ -142,3 +152,34 @@ def test_cdse_visualization_uses_custom_instance_id(monkeypatch):
 
     [link] = item.get_links("wms")
     assert link.target == CDSE_WMS + "custom-id"
+
+
+def test_build_sh_wms_url_defaults(monkeypatch):
+    monkeypatch.setenv("SH_INSTANCE_ID", "default-id")
+    url = build_sh_wms_url(LEGACY_WMS)
+    assert url == LEGACY_WMS + "default-id"
+
+
+def test_build_sh_wms_url_missing_instance_id(monkeypatch):
+    monkeypatch.delenv("SH_INSTANCE_ID", raising=False)
+    with pytest.raises(ValueError, match="Missing required Sentinel Hub instance ID"):
+        build_sh_wms_url(LEGACY_WMS)
+
+
+def test_build_sh_wms_url_missing_custom_env_var(monkeypatch):
+    monkeypatch.delenv("SH_INSTANCE_ID_MISSING", raising=False)
+    with pytest.raises(ValueError, match="Missing required environment variable 'SH_INSTANCE_ID_MISSING'"):
+        build_sh_wms_url(LEGACY_WMS, custom_env_id="MISSING")
+
+
+def test_build_sh_wms_url_invalid_url():
+    with pytest.raises(ValueError, match="Invalid URL for Sentinel Hub WMS"):
+        build_sh_wms_url("not-a-valid-url", instance_id="some-id")
+
+
+def test_build_input_data_wms_link_without_raw_time_str():
+    input_config = {"Identifier": "ordinary", "Url": "https://maps.example.com/wms", "Type": "WMS", "Layers": "test-layer"}
+    endpoint_config = {"MimeType": "image/png"}
+    dt = datetime(2024, 6, 1, 10, 0, 0, tzinfo=timezone.utc)
+    link = build_input_data_wms_link(input_config, endpoint_config, dt)
+    assert link.extra_fields["wms:dimensions"]["TIME"] == "2024-06-01T10:00:00Z"
