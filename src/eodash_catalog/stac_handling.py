@@ -29,9 +29,11 @@ from eodash_catalog.colormaps import (
     VEDA_COLORMAPS,
     XCUBE_COLORMAPS,
 )
+from eodash_catalog.sh_endpoint import build_sh_wms_url
 from eodash_catalog.utils import (
     Options,
     convert_layers_config_to_assets_configs,
+    format_datetime_to_isostring_zulu,
     generateDatetimesFromInterval,
     get_full_url,
     make_intervals,
@@ -1275,6 +1277,41 @@ def fetch_fallback_collection(
     return None
 
 
+def build_input_data_wms_link(
+    input_config: dict,
+    endpoint_config: dict,
+    time_object: datetime,
+    raw_time_str: str | None = None,
+) -> Link:
+    url = input_config["Url"]
+    hostname = urlparse(url).hostname or ""
+    time_dimension = raw_time_str or format_datetime_to_isostring_zulu(time_object)
+    if hostname in {"sentinel-hub.com", "sh.dataspace.copernicus.eu"} or hostname.endswith(".sentinel-hub.com"):
+        time_delta = input_config.get("TimeDelta")
+        duration = timedelta(minutes=time_delta) if time_delta is not None else timedelta(days=1)
+        start = format_datetime_to_isostring_zulu(time_object)
+        end = format_datetime_to_isostring_zulu(time_object + duration - timedelta(milliseconds=1))
+        time_dimension = f"{start}/{end}"
+
+        url = build_sh_wms_url(
+            url,
+            custom_env_id=input_config.get("CustomSHEnvId"),
+            instance_id=input_config.get("InstanceId") or endpoint_config.get("InstanceId"),
+        )
+
+    return Link(
+        rel="wms",
+        target=url,
+        media_type=endpoint_config.get("MimeType", "image/png"),
+        title=input_config["Identifier"],
+        extra_fields={
+            "wms:layers": [input_config["Layers"]],
+            "role": ["data"],
+            "wms:dimensions": {"TIME": time_dimension},
+        },
+    )
+
+
 def build_wms_xyz_item(
     match_input: dict,
     time_object: datetime,
@@ -1295,34 +1332,7 @@ def build_wms_xyz_item(
     )
     match match_input["Type"]:
         case "WMS":
-            url = match_input["Url"]
-            extra_fields = {
-                "wms:layers": [match_input["Layers"]],
-                "role": ["data"],
-            }
-            if "sentinel-hub.com" in url:
-                instance_id = os.getenv("SH_INSTANCE_ID")
-                if "InstanceId" in endpoint_config:
-                    instance_id = endpoint_config["InstanceId"]
-                from eodash_catalog.utils import format_datetime_to_isostring_zulu
-
-                start_date = format_datetime_to_isostring_zulu(time_object)
-                used_delta = timedelta(days=1)
-                if "TimeDelta" in match_input:
-                    used_delta = timedelta(minutes=match_input["TimeDelta"])
-                end_date = format_datetime_to_isostring_zulu(time_object + used_delta - timedelta(milliseconds=1))
-                extra_fields.update({"wms:dimensions": {"TIME": f"{start_date}/{end_date}"}})
-                url = f"{url}{instance_id}"
-            else:
-                extra_fields.update({"wms:dimensions": {"TIME": raw_time_str}})
-            link = Link(
-                rel="wms",
-                target=url,
-                media_type=(endpoint_config.get("MimeType", "image/png")),
-                title=match_input["Identifier"],
-                extra_fields=extra_fields,
-            )
-            item.add_link(link)
+            item.add_link(build_input_data_wms_link(match_input, endpoint_config, time_object, raw_time_str))
         case "XYZ":
             url = match_input["Url"]
             extra_fields = {}

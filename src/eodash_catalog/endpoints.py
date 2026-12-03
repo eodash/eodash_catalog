@@ -20,7 +20,7 @@ from shapely import wkt
 from shapely.geometry import mapping, shape
 from structlog import get_logger
 
-from eodash_catalog.sh_endpoint import get_SH_token
+from eodash_catalog.sh_endpoint import build_sh_wms_url, get_SH_token
 from eodash_catalog.stac_handling import (
     add_authentication,
     add_base_overlay_info,
@@ -30,6 +30,7 @@ from eodash_catalog.stac_handling import (
     add_process_info_child_collection,
     add_projection_info,
     add_raw_assets,
+    build_input_data_wms_link,
     build_wms_xyz_item,
     get_collection_datetimes_from_config,
     get_or_create_collection,
@@ -804,33 +805,7 @@ def handle_GeoDB_endpoint(
                 if first_match:
                     match first_match["Type"]:
                         case "WMS":
-                            url = first_match["Url"]
-                            extra_fields = {
-                                "wms:layers": [first_match["Layers"]],
-                                "role": ["data"],
-                            }
-                            if "sentinel-hub.com" in url:
-                                instanceId = os.getenv("SH_INSTANCE_ID")
-                                if "InstanceId" in endpoint_config:
-                                    instanceId = endpoint_config["InstanceId"]
-                                start_date = format_datetime_to_isostring_zulu(time_object)
-                                used_delta = timedelta(days=1)
-                                if "TimeDelta" in first_match:
-                                    used_delta = timedelta(minutes=first_match["TimeDelta"])
-                                end_date = format_datetime_to_isostring_zulu(time_object + used_delta - timedelta(milliseconds=1))
-                                extra_fields.update({"wms:dimensions": {"TIME": f"{start_date}/{end_date}"}})
-                                # we add the instance id to the url
-                                url = f"{url}{instanceId}"
-                            else:
-                                extra_fields.update({"wms:dimensions": {"TIME": v["time"]}})
-                            link = Link(
-                                rel="wms",
-                                target=url,
-                                media_type=(endpoint_config.get("MimeType", "image/png")),
-                                title=first_match["Identifier"],
-                                extra_fields=extra_fields,
-                            )
-                            item.add_link(link)
+                            item.add_link(build_input_data_wms_link(first_match, endpoint_config, time_object, v["time"]))
                             items.append(item)
                         case "XYZ":
                             # handler for NASA apis
@@ -1128,13 +1103,6 @@ def add_visualization_info(
         extra_fields["attribution"] = endpoint_config["Attribution"]
     # add extension reference
     if endpoint_config["Name"] == "Sentinel Hub" or endpoint_config["Name"] == "Sentinel Hub WMS":
-        instanceId = os.getenv("SH_INSTANCE_ID")
-        if endpoint_config.get("InstanceId"):
-            instanceId = endpoint_config["InstanceId"]
-        if env_id := endpoint_config.get("CustomSHEnvId"):
-            # special handling for custom environment
-            # (will take SH_INSTANCE_ID_{env_id}) as ENV VAR
-            instanceId = os.getenv(f"SH_INSTANCE_ID_{env_id}")
         extra_fields.update(
             {
                 "wms:layers": [endpoint_config["LayerId"]],
@@ -1160,10 +1128,13 @@ def add_visualization_info(
 
         if dimensions != {}:
             extra_fields["wms:dimensions"] = dimensions
-        endpoint_url_parts = urlparse(endpoint_config["EndPoint"])
         link = Link(
             rel="wms",
-            target=f"https://{endpoint_url_parts.netloc}/ogc/wms/{instanceId}",
+            target=build_sh_wms_url(
+                endpoint_config["EndPoint"],
+                custom_env_id=endpoint_config.get("CustomSHEnvId"),
+                instance_id=endpoint_config.get("InstanceId"),
+            ),
             media_type=(endpoint_config.get("MimeType", "image/png")),
             title=collection_config["Title"],
             extra_fields=extra_fields,
