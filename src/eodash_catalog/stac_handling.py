@@ -1,7 +1,7 @@
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from math import isfinite
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -143,29 +143,69 @@ def create_service_link(endpoint_config: dict, catalog_config: dict, location_id
     return sl
 
 
-def get_tick_format(vmin: float, vmax: float) -> str:
-    diff = abs(vmax - vmin)
-    if diff >= 10:
-        return ".0f"
-    if diff >= 1:
-        return ".1f"
-    for i in range(2, 6):
-        if diff >= 10**-i:
-            return f".{i}f"
-    return ".5f"
+def infer_raster_range(values: object, *, log_scale: bool = False) -> dict | None:
+    """Build a single slider in raw raster units, or decline an unsupported range."""
+    if not isinstance(values, list | tuple) or len(values) != 2:
+        return None
+    if any(isinstance(value, bool) or not isinstance(value, int | float | str) for value in values):
+        return None
+    try:
+        vmin, vmax = (Decimal(str(value)) for value in values)
+    except InvalidOperation:
+        return None
+    if not all(value.is_finite() and isfinite(float(value)) for value in (vmin, vmax)):
+        return None
+    if float(vmin) >= float(vmax) or (log_scale and float(vmin) <= 0):
+        return None
+
+    padding = (vmax - vmin) / 4
+    lower = vmin if vmin == 0 else vmin - padding
+    upper = vmax if vmax == 0 else vmax + padding
+    if log_scale and lower <= 0:
+        lower = vmin / 2
+
+    target = (upper - lower) / 150
+    power = Decimal(1).scaleb(target.adjusted())
+    step = min((factor * power for factor in (1, 2, 5, 10)), key=lambda candidate: abs(candidate - target))
+    minimum = (lower / step).to_integral_value(rounding=ROUND_FLOOR) * step
+    maximum = (upper / step).to_integral_value(rounding=ROUND_CEILING) * step
+    if log_scale and float(minimum) <= 0:
+        minimum = lower if float(lower) > 0 else vmin
+
+    step_number = float(step)
+    min_number, max_number = float(minimum), float(maximum)
+    if step_number <= 0 or not isfinite(max_number - min_number):
+        return None
+    return {
+        "type": "object",
+        "title": "Value Range",
+        "format": "minmax",
+        "properties": {
+            "vmin": {"type": "number", "format": "range", "minimum": min_number, "default": float(vmin), "step": step_number},
+            "vmax": {"type": "number", "format": "range", "maximum": max_number, "default": float(vmax), "step": step_number},
+        },
+    }
 
 
-def get_range_step(vmin: float, vmax: float) -> float:
-    """Infer a slider step from the displayed value range."""
-    diff = abs(vmax - vmin)
-    if diff >= 10:
-        return 1
-    if diff >= 1:
-        return 0.1
-    for i in range(2, 6):
-        if diff >= 10**-i:
-            return 10**-i
-    return 10**-5
+def add_raster_range(schema: dict, values: object, endpoint_config: dict, *, log_scale: bool = False) -> bool:
+    slider = infer_raster_range(values, log_scale=log_scale)
+    if slider is None:
+        LOGGER.warning("Cannot infer a single raster range; omitting the range control")
+        return False
+
+    schema["jsonform"]["properties"]["vminmax"] = slider
+    schema["legend"]["domainProperties"] = ["vmin", "vmax"]
+    if (configured_multiplier := endpoint_config.get("DisplayUnitMultiplier")) is not None:
+        try:
+            multiplier = float(configured_multiplier) if not isinstance(configured_multiplier, bool) else 0
+        except (TypeError, ValueError, OverflowError):
+            multiplier = 0
+        if isfinite(multiplier) and multiplier > 0:
+            slider["options"] = {"displayUnitMultiplier": multiplier}
+            schema["legend"]["displayUnitMultiplier"] = multiplier
+        else:
+            LOGGER.warning("Ignoring invalid raster DisplayUnitMultiplier; expected a finite positive number")
+    return True
 
 
 def get_enum_titles(values: list[str]) -> list[str]:
@@ -222,47 +262,18 @@ def generate_rasterform(endpoint_config: dict) -> dict:
     if not name:
         name = endpoint_config.get("protocol", "").upper()
 
+    rescale = endpoint_config.get("Rescale")
+    has_rescale_slider = name in {"VEDA", "xcube"} and rescale is not None and add_raster_range(schema, rescale, endpoint_config)
+    if name == "VEDA" and has_rescale_slider:
+        schema["jsonform"]["properties"]["rescale"] = {
+            "type": "string",
+            "template": "{{vminmax.vmin}},{{vminmax.vmax}}",
+            "watch": {"vminmax": "vminmax"},
+            "options": {"hidden": True},
+        }
+        schema["jsonform"]["required"] = ["vminmax"]
+
     if name == "VEDA":
-        if endpoint_config.get("Rescale"):
-            rescale = endpoint_config["Rescale"]
-            # convert string to numbers if needed
-            if isinstance(rescale, list):
-                rescale = [float(x) if isinstance(x, str) else x for x in rescale]
-
-            step = get_range_step(rescale[0], rescale[1])
-
-            schema["jsonform"]["properties"]["vminmax"] = {
-                "type": "object",
-                "title": "Value Range",
-                "properties": {
-                    "vmin": {
-                        "type": "number",
-                        "default": rescale[0],
-                        "format": "range",
-                        "minimum": 0,
-                        "step": step,
-                    },
-                    "vmax": {
-                        "type": "number",
-                        "default": rescale[1],
-                        "format": "range",
-                        "maximum": rescale[1] * 1.5 or 1,
-                        "step": step,
-                    },
-                },
-                "format": "minmax",
-            }
-            schema["jsonform"]["properties"]["rescale"] = {
-                "type": "string",
-                "template": "{{vminmax.vmin}},{{vminmax.vmax}}",
-                "watch": {"vminmax": "vminmax"},
-                "options": {"hidden": True},
-            }
-            schema["jsonform"]["required"] = ["vminmax"]
-            if "tickFormat" not in schema["legend"]:
-                schema["legend"]["tickFormat"] = get_tick_format(rescale[0], rescale[1])
-            schema["legend"]["domainProperties"] = ["vmin", "vmax"]
-
         if endpoint_config.get("ColormapName"):
             current_cmap = endpoint_config["ColormapName"]
             veda_enums = list(VEDA_COLORMAPS)
@@ -276,36 +287,6 @@ def generate_rasterform(endpoint_config: dict) -> dict:
             }
             schema["legend"]["rangeProperty"] = "colormap_name"
     elif name == "xcube":
-        if endpoint_config.get("Rescale"):
-            rescale = endpoint_config["Rescale"]
-            # convert string to numbers if needed
-            rescale = [float(x) if isinstance(x, str) else x for x in rescale]
-            step = get_range_step(rescale[0], rescale[1])
-            schema["jsonform"]["properties"]["vminmax"] = {
-                "type": "object",
-                "title": "Value Range",
-                "properties": {
-                    "vmin": {
-                        "type": "number",
-                        "default": rescale[0],
-                        "format": "range",
-                        "minimum": 0,
-                        "step": step,
-                    },
-                    "vmax": {
-                        "type": "number",
-                        "default": rescale[1],
-                        "format": "range",
-                        "maximum": float(rescale[1]) * 1.5 or 1,
-                        "step": step,
-                    },
-                },
-                "format": "minmax",
-            }
-            if "tickFormat" not in schema["legend"]:
-                schema["legend"]["tickFormat"] = get_tick_format(rescale[0], rescale[1])
-            schema["legend"]["domainProperties"] = ["vmin", "vmax"]
-
         if endpoint_config.get("ColormapName"):
             schema["jsonform"]["properties"]["cbar"] = {
                 "type": "string",
@@ -328,51 +309,25 @@ def generate_rasterform(endpoint_config: dict) -> dict:
                 else:
                     params[part] = True
 
-        if "range" in params:
-            vmin_def = float((params["range"]).split("/")[0])
-            vmax_def = float((params["range"]).split("/")[1])
-        else:
-            vmin_def, vmax_def = endpoint_config.get("ScientificRange", (0.0, 1.0))
-        step = get_range_step(vmin_def, vmax_def)
+        log_scale = bool(params.get("logScale")) or endpoint_config.get("LogScale") == "true"
+        style_range = params.get("range")
+        values = style_range.split("/") if isinstance(style_range, str) else endpoint_config.get("ScientificRange", (0.0, 1.0))
 
-        # Build schema
-        schema["jsonform"]["required"] = ["vminmax", "cmap"]
-        # default url style dimension template
-        template = "cmap:{{cmap}},range:{{vminmax.vmin}}/{{vminmax.vmax}}"
-        # Use template to join the parts
-        watch = {
-            "cmap": "cmap",
-            "vminmax": "vminmax",
+        schema["jsonform"]["required"] = ["cmap"]
+        schema["jsonform"]["properties"]["cmap"] = {
+            "type": "string",
+            "title": "Colormap",
+            "enum": list(MARINE_COLORMAPS),
+            "default": params.get("cmap", endpoint_config.get("DefaultScientificCmap", "thermal")),
         }
-        schema["jsonform"]["properties"] = {
-            "cmap": {
-                "type": "string",
-                "title": "Colormap",
-                "enum": list(MARINE_COLORMAPS),
-                "default": params.get("cmap", endpoint_config.get("DefaultScientificCmap", "thermal")),
-            },
-            "vminmax": {
-                "type": "object",
-                "title": "Value Range",
-                "properties": {
-                    "vmin": {
-                        "type": "number",
-                        "default": vmin_def,
-                        "format": "range",
-                        "minimum": vmin_def,
-                        "step": step,
-                    },
-                    "vmax": {
-                        "type": "number",
-                        "default": vmax_def,
-                        "format": "range",
-                        "maximum": max(round(vmax_def * 1.5, 3) or 1, vmax_def),
-                        "step": step,
-                    },
-                },
-                "format": "minmax",
-            },
-        }
+        template = "cmap:{{cmap}}"
+        watch = {"cmap": "cmap"}
+        if add_raster_range(schema, values, endpoint_config, log_scale=log_scale):
+            schema["jsonform"]["required"].append("vminmax")
+            template += ",range:{{vminmax.vmin}}/{{vminmax.vmax}}"
+            watch["vminmax"] = "vminmax"
+        elif isinstance(style_range, str):
+            template += f",range:{style_range}"
         if params.get("noClamp"):
             schema["jsonform"]["properties"]["noClamp"] = {
                 "type": "string",
@@ -383,8 +338,7 @@ def generate_rasterform(endpoint_config: dict) -> dict:
             schema["jsonform"]["required"].append("noClamp")
             template += "{{noClamp}}"
             watch["noClamp"] = "noClamp"
-        logScale = params.get("logScale") or endpoint_config.get("LogScale") == "true"
-        if logScale:
+        if log_scale:
             schema["jsonform"]["properties"]["logScale"] = {
                 "type": "string",
                 "title": "Log Scale",
@@ -419,14 +373,7 @@ def generate_rasterform(endpoint_config: dict) -> dict:
             }
             schema["jsonform"]["required"].append("elevation")
 
-        if "tickFormat" not in schema["legend"]:
-            schema["legend"]["tickFormat"] = get_tick_format(vmin_def, vmax_def)
-        schema["legend"].update(
-            {
-                "rangeProperty": "cmap",
-                "domainProperties": ["vmin", "vmax"],
-            }
-        )
+        schema["legend"]["rangeProperty"] = "cmap"
 
         schema["jsonform"]["properties"]["style"] = {
             "type": "string",
