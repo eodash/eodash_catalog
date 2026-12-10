@@ -1,3 +1,4 @@
+import io
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -5,6 +6,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from math import isfinite
 from urllib.parse import parse_qs, urljoin, urlparse
 
+import pyarrow.parquet as pq
 import requests
 import spdx_lookup as lookup
 import zarr
@@ -20,6 +22,7 @@ from pystac import (
     SpatialExtent,
     TemporalExtent,
 )
+from pystac.extensions.file import FileExtension
 from pystac.utils import datetime_to_str
 from structlog import get_logger
 from zarr.storage import FsspecStore
@@ -1351,14 +1354,18 @@ def load_fallback_collection_recursively(
                 LOGGER.info(f"Downloading fallback GeoParquet from {parquet_url} to {local_parquet_file}")
                 p_resp = requests.get(parquet_url, timeout=60)
                 if p_resp.status_code == 200:
-                    with open(local_parquet_file, "wb") as f:
-                        f.write(p_resp.content)
-                    collection.assets["geoparquet"] = Asset(
+                    source = pq.ParquetFile(io.BytesIO(p_resp.content))
+                    with pq.ParquetWriter(local_parquet_file, source.schema_arrow, write_page_index=True) as writer:
+                        for row_group in range(source.num_row_groups):
+                            writer.write_table(source.read_row_group(row_group))
+                    local_parquet_asset = Asset(
                         href="./items.parquet",
                         media_type="application/vnd.apache.parquet",
                         title=parquet_asset.title or "GeoParquet Items",
                         roles=parquet_asset.roles or ["collection-mirror"],
                     )
+                    collection.add_asset("geoparquet", local_parquet_asset)
+                    FileExtension.ext(local_parquet_asset, add_if_missing=True).size = os.path.getsize(local_parquet_file)
                 else:
                     LOGGER.warning(f"Failed download GeoParquet {parquet_url}: {p_resp.status_code}")
             except Exception as e:
