@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import pyarrow.parquet as pq
 import requests
 from pystac import Asset, Catalog, Collection, Item, Link, SpatialExtent, Summaries, TemporalExtent
+from pystac.extensions.file import FileExtension
 from pystac_client import Client
 from shapely import wkt
 from shapely.geometry import mapping, shape
@@ -1453,8 +1454,9 @@ def _populate_raw_source_collection(
                 title="GeoParquet Items",
                 roles=["collection-mirror"],
             )
-            # The remote file can change without a catalog rebuild, so clients must discover its size at read time.
             collection.add_asset("geoparquet", parquet_asset)
+            if endpoint_config.get("FileSize", False):
+                FileExtension.ext(parquet_asset, add_if_missing=True).size = len(parquet_file.content)
     else:
         LOGGER.warn(f"NO datetimes configured for collection: {collection.id}!")
 

@@ -8,10 +8,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import stac_geoparquet as stac_gp
-from pystac import Collection, Extent, SpatialExtent, TemporalExtent
+from pystac import Asset, Collection, Extent, SpatialExtent, TemporalExtent
 from shapely.geometry import Point
 
 from eodash_catalog.endpoints import _populate_raw_source_collection
+from eodash_catalog.stac_handling import load_fallback_collection_recursively
 from eodash_catalog.utils import (
     Options,
 )
@@ -44,7 +45,11 @@ def test_options():
     shutil.rmtree(outputpath)
 
 
-def test_remote_geoparquet_mirror_omits_file_size(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(
+    ("file_size_config", "announces_size"),
+    [({}, False), ({"FileSize": True}, True), ({"FileSize": False}, False)],
+)
+def test_remote_geoparquet_mirror_file_size(monkeypatch: pytest.MonkeyPatch, file_size_config: dict, announces_size: bool):
     href = "https://example.com/items.parquet"
     timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
     with pa.BufferOutputStream() as stream:
@@ -59,13 +64,54 @@ def test_remote_geoparquet_mirror_omits_file_size(monkeypatch: pytest.MonkeyPatc
     collection = Collection("remote", "Remote GeoParquet", Extent(SpatialExtent([[-180, -90, 180, 90]]), TemporalExtent([[None, None]])))
     options = Options(catalogspath="", collectionspath="", indicatorspath="", outputpath="", vd=False, ni=False, tn=False, gp=True, collections=[])
 
-    _populate_raw_source_collection(collection, {"id": "test"}, {"ParquetSource": href}, "remote", options)
+    endpoint_config = {"ParquetSource": href, **file_size_config}
+    _populate_raw_source_collection(collection, {"id": "test"}, endpoint_config, "remote", options)
 
     asset = collection.to_dict()["assets"]["geoparquet"]
     assert asset["href"] == href
     assert asset["type"] == "application/vnd.apache.parquet"
     assert asset["roles"] == ["collection-mirror"]
-    assert "file:size" not in asset
+    if announces_size:
+        assert asset["file:size"] == len(content)
+    else:
+        assert "file:size" not in asset
+
+
+def test_fallback_geoparquet_mirror_is_rewritten_with_page_index(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    collection_url = "https://example.com/remote/collection.json"
+    parquet_url = "https://example.com/remote/items.parquet"
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    source_metadata = {b"geo": b'{"version": "1.1.0"}', b"stac-geoparquet": b'{"collection": {"id": "remote"}}'}
+    table = pa.table({"datetime": [timestamp] * 3, "geometry": [Point(1, 2).wkb] * 3}).replace_schema_metadata(source_metadata)
+    # published file has several row groups and no page index, so the test proves the local copy is rewritten
+    with pa.BufferOutputStream() as stream:
+        pq.write_table(table, stream, row_group_size=1)
+        content = stream.getvalue().to_pybytes()
+
+    published = Collection("remote", "Remote GeoParquet", Extent(SpatialExtent([[-180, -90, 180, 90]]), TemporalExtent([[None, None]])))
+    published.add_asset("geoparquet", Asset(href="./items.parquet", media_type="application/vnd.apache.parquet"))
+    responses = {
+        collection_url: SimpleNamespace(status_code=200, json=published.to_dict),
+        parquet_url: SimpleNamespace(status_code=200, content=content),
+    }
+    monkeypatch.setattr("eodash_catalog.stac_handling.requests.get", lambda url, timeout: responses[url])
+    options = Options(
+        catalogspath="", collectionspath="", indicatorspath="", outputpath=str(tmp_path), vd=False, ni=False, tn=False, gp=True, collections=[]
+    )
+
+    collection = load_fallback_collection_recursively(collection_url, {"id": "test"}, options, "remote")
+
+    local_parquet_file = tmp_path / "test" / "remote" / "items.parquet"
+    asset = collection.to_dict()["assets"]["geoparquet"]
+    assert asset["href"] == "./items.parquet"
+    assert asset["file:size"] == os.path.getsize(local_parquet_file)
+    local = pq.ParquetFile(local_parquet_file)
+    for key, value in source_metadata.items():
+        assert local.schema_arrow.metadata[key] == value
+    assert local.metadata.num_row_groups == 3
+    for row_group in range(local.metadata.num_row_groups):
+        for column in range(local.metadata.num_columns):
+            assert local.metadata.row_group(row_group).column(column).has_offset_index
 
 
 def test_geoparquet_geojson_items(catalog_output_folder):
