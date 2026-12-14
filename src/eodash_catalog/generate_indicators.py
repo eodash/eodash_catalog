@@ -57,6 +57,8 @@ LOGGER = get_logger(__name__)
 def process_catalog_file(file_path: str, options: Options):
     LOGGER.info(f"Processing catalog: {file_path}")
     catalog_config: dict = read_config_file(file_path)
+    if options.catalog_endpoint is not None:
+        catalog_config["endpoint"] = options.catalog_endpoint
     if len(options.collections) > 0:
         # create only catalogs containing the passed collections
         process_collections = [c for c in catalog_config["collections"] if c in options.collections]
@@ -551,6 +553,10 @@ def add_to_catalog(
     default=None,
 )
 @click.option(
+    "--catalog-endpoint",
+    help="Override the published catalog base URL from the catalog configuration.",
+)
+@click.option(
     "--catalogspath",
     "-ctp",
     help="path to catalog configuration files",
@@ -596,6 +602,7 @@ def add_to_catalog(
 )
 def process_catalogs(
     catalog,
+    catalog_endpoint: str | None,
     catalogspath,
     collectionspath,
     indicatorspath,
@@ -619,6 +626,7 @@ def process_catalogs(
         tn=tn,
         collections=collections,
         gp=gp,
+        catalog_endpoint=catalog_endpoint,
     )
     tasks = []
     for file_name in os.listdir(catalogspath):

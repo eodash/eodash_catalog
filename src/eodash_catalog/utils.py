@@ -402,6 +402,7 @@ class Options:
     tn: bool
     gp: bool
     collections: list[str]
+    catalog_endpoint: str | None = None
 
 
 def add_single_item_if_collection_empty(endpoint_config: dict, collection: Collection) -> None:

@@ -8,6 +8,7 @@
 **Table of Contents**
 
 - [Installation](#installation)
+- [Publishing to a different URL](#publishing-to-a-different-url)
 - [Testing](#testing)
 - [Versioning and branches](#versioning-and-branches)
 - [Tagging](#tagging)
@@ -19,6 +20,14 @@
 
 ```console
 pip install eodash_catalog
+```
+
+## Publishing to a different URL
+
+Use `--catalog-endpoint` to override the configured `endpoint` for a deployment without editing the catalog file. Pass the public directory URL. Use `--catalog` to select the catalog if the project contains multiple catalog configurations.
+
+```bash
+eodash_catalog --catalog example --catalog-endpoint https://example.org/staging/example/
 ```
 
 ## Testing
