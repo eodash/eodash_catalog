@@ -6,7 +6,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import reduce, wraps
 from typing import Any
@@ -410,6 +410,8 @@ def add_single_item_if_collection_empty(endpoint_config: dict, collection: Colle
         if link.rel in [RelType.CHILD, RelType.ITEM]:
             break
     else:
+        # Preserve the product count before adding this STAC Browser placeholder.
+        set_direct_item_count(collection, get_direct_item_count(collection))
         item = Item(
             id=str(uuid.uuid4()),
             bbox=[-180.0, -90.0, 180.0, 90.0],
@@ -501,6 +503,70 @@ def format_datetime_to_isostring_zulu(datetime_obj: datetime) -> str:
     # we rather convert it to Zulu based string in order for various clients
     # to understand it better (WMS)
     return (datetime_obj.replace(microsecond=0).isoformat()).replace("+00:00", "Z")
+
+
+STATS_EXTENSION_URI = "https://stac-extensions.github.io/stats/v0.2.0/schema.json"
+
+
+def normalize_last_updated(value: str | date | None) -> str | None:
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        value = parse_datestring_to_tz_aware_datetime(value.strip())
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    elif isinstance(value, date):
+        dt = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    elif value is None:
+        return None
+    else:
+        raise TypeError("LastUpdated must be an ISO 8601 date or datetime")
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def set_direct_item_count(collection: Collection, count: int) -> None:
+    # This is build-time state. Only the aggregate count belongs in STAC JSON.
+    collection._eodash_direct_item_count = count  # type: ignore[attr-defined]
+
+
+def get_direct_item_count(collection: Collection) -> int:
+    if (count := getattr(collection, "_eodash_direct_item_count", None)) is not None:
+        return count
+    return sum(link.rel == RelType.ITEM for link in collection.links)
+
+
+def apply_collection_stats_and_updated(collection: Collection, inherited_updated: str | None = None) -> int:
+    # Inherit only configured dates, not dates later rolled up from siblings.
+    updated = normalize_last_updated(collection.extra_fields.get("updated")) or inherited_updated
+    newest_child = None
+    total = get_direct_item_count(collection)
+    child_count = 0
+    for link in collection.get_links(RelType.CHILD):
+        child = link.resolve_stac_object().target
+        if not isinstance(child, Collection):
+            continue
+        total += apply_collection_stats_and_updated(child, updated)
+        child_count += 1
+        if child_updated := child.extra_fields.get("updated"):
+            link.extra_fields["updated"] = child_updated
+            child_dt = parse_datestring_to_tz_aware_datetime(child_updated)
+            if newest_child is None or child_dt > newest_child:
+                newest_child = child_dt
+        else:
+            link.extra_fields.pop("updated", None)
+
+    if STATS_EXTENSION_URI not in collection.stac_extensions:
+        collection.stac_extensions.append(STATS_EXTENSION_URI)
+    collection.extra_fields["stats:items"] = {"count": total}
+    if child_count:
+        collection.extra_fields["stats:collections"] = {"count": child_count}
+    else:
+        collection.extra_fields.pop("stats:collections", None)
+    if updated := updated or normalize_last_updated(newest_child):
+        collection.extra_fields["updated"] = updated
+    else:
+        collection.extra_fields.pop("updated", None)
+    return total
 
 
 def get_full_url(url: str, catalog_config) -> str:
@@ -622,6 +688,7 @@ def save_items(
         os.makedirs(output_path, exist_ok=True)
         parquet_path = f"{output_path}/items.parquet"
         stacgp.arrow.to_parquet(table, parquet_path, write_page_index=True)
+        set_direct_item_count(collection, table.num_rows)
         extents = extract_extent_from_geoparquet(table)
         collection.extent.temporal = extents[0]
         collection.extent.spatial = extents[1]

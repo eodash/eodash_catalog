@@ -40,8 +40,10 @@ from eodash_catalog.utils import (
     generateDatetimesFromInterval,
     get_full_url,
     make_intervals,
+    normalize_last_updated,
     parse_datestring_to_tz_aware_datetime,
     read_config_file,
+    set_direct_item_count,
 )
 
 LOGGER = get_logger(__name__)
@@ -1096,6 +1098,8 @@ def add_base_overlay_info(collection: Collection, catalog_config: dict, collecti
 
 
 def add_extra_fields(stac_object: Collection | Link, collection_config: dict, is_root_collection: bool = False) -> None:
+    if isinstance(stac_object, Collection) and (updated := normalize_last_updated(collection_config.get("LastUpdated"))):
+        stac_object.extra_fields["updated"] = updated
     if collection_config.get("Themes"):
         stac_object.extra_fields["themes"] = collection_config["Themes"]
     if (collection_config.get("Locations") or collection_config.get("Subcollections")) and is_root_collection:
@@ -1342,11 +1346,16 @@ def load_fallback_collection_recursively(
         ]
     ]
 
-    # Handle geoparquet / assets downloading
-    if options.gp or "geoparquet" in collection.assets:
-        parquet_asset = collection.assets.get("geoparquet")
-        if parquet_asset:
+    # Mirror the published storage format, even if this build uses a different one.
+    direct_count = 0
+    if parquet_asset := collection.assets.get("geoparquet"):
+        if parquet_asset.href:
             parquet_url = urljoin(collection_url, parquet_asset.href)
+            # Keep the remote mirror usable if downloading it fails. A published
+            # total is safe to reuse as a direct count only on a leaf.
+            parquet_asset.href = parquet_url
+            if not child_links:
+                direct_count = collection.extra_fields.get("stats:items", {}).get("count", 0)
             local_dest_dir = f"{options.outputpath}/{catalog_config['id']}/{rel_path}"
             os.makedirs(local_dest_dir, exist_ok=True)
             local_parquet_file = f"{local_dest_dir}/items.parquet"
@@ -1366,6 +1375,7 @@ def load_fallback_collection_recursively(
                     )
                     collection.add_asset("geoparquet", local_parquet_asset)
                     FileExtension.ext(local_parquet_asset, add_if_missing=True).size = os.path.getsize(local_parquet_file)
+                    direct_count = source.metadata.num_rows
                 else:
                     LOGGER.warning(f"Failed download GeoParquet {parquet_url}: {p_resp.status_code}")
             except Exception as e:
@@ -1395,12 +1405,25 @@ def load_fallback_collection_recursively(
                         ]
                     ]
                     new_item_link = collection.add_item(item)
+                    # Legacy deployments may contain the synthetic epoch item
+                    # added for STAC Browser. The interval distinguishes it from
+                    # real time entries that also use a dummy asset.
+                    is_placeholder = (
+                        set(item.assets) == {"dummy_asset"}
+                        and item.datetime == datetime(1970, 1, 1, tzinfo=timezone.utc)
+                        and item.properties.get("start_datetime") == "1970-01-01T00:00:00Z"
+                        and "end_datetime" in item.properties
+                    )
+                    if not is_placeholder:
+                        direct_count += 1
                     if item_link.extra_fields and new_item_link:
                         new_item_link.extra_fields.update(item_link.extra_fields)
                 else:
                     LOGGER.warning(f"Failed to fetch item from {item_url}: status {item_resp.status_code}")
             except Exception as e:
                 LOGGER.warning(f"Error loading item from {item_url}: {e}")
+
+    set_direct_item_count(collection, direct_count)
 
     # Recursively load child collections if any
     for child_link in child_links:

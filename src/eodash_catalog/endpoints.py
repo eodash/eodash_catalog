@@ -50,6 +50,7 @@ from eodash_catalog.utils import (
     retrieveExtentFromWCS,
     retrieveExtentFromWMSWMTS,
     save_items,
+    set_direct_item_count,
     update_extents_from_collection_children,
 )
 
@@ -176,6 +177,12 @@ def process_STAC_Datacube_Endpoint(
     return collection
 
 
+def _location_metadata(collection_config: dict, location: dict) -> dict:
+    if location.get("LastUpdated") is None:
+        return collection_config
+    return {**collection_config, "LastUpdated": location["LastUpdated"]}
+
+
 def handle_STAC_based_endpoint(
     catalog_config: dict,
     endpoint_config: dict,
@@ -233,7 +240,7 @@ def handle_STAC_based_endpoint(
                         location["OverwriteBBox"],
                     ]
                 )
-            add_collection_information(catalog_config, collection, collection_config)
+            add_collection_information(catalog_config, collection, _location_metadata(collection_config, location))
             add_base_overlay_info(collection, catalog_config, collection_config)
         update_extents_from_collection_children(root_collection)
     else:
@@ -511,7 +518,7 @@ def handle_SH_WMS_endpoint(
                 catalog_config,
             )
             add_process_info_child_collection(collection, catalog_config, collection_config, None)
-            add_collection_information(catalog_config, collection, collection_config)
+            add_collection_information(catalog_config, collection, _location_metadata(collection_config, location))
             add_base_overlay_info(collection, catalog_config, collection_config)
         update_extents_from_collection_children(root_collection)
     else:
@@ -1455,6 +1462,7 @@ def _populate_raw_source_collection(
                 roles=["collection-mirror"],
             )
             collection.add_asset("geoparquet", parquet_asset)
+            set_direct_item_count(collection, table.num_rows)
             if endpoint_config.get("FileSize", False):
                 FileExtension.ext(parquet_asset, add_if_missing=True).size = len(parquet_file.content)
     else:
@@ -1524,7 +1532,7 @@ def handle_raw_source(
                     countries.append(country)
 
             add_process_info_child_collection(collection, catalog_config, collection_config, identifier)
-            add_collection_information(catalog_config, collection, collection_config)
+            add_collection_information(catalog_config, collection, _location_metadata(collection_config, location))
             add_base_overlay_info(collection, catalog_config, collection_config)
 
         update_extents_from_collection_children(root_collection)
