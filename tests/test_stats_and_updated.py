@@ -85,10 +85,10 @@ def test_catalog_links_and_counts(options: Options):
     )
     root = _build(options, "group", "empty")
     links = _children(_load(root / "catalog.json"))
-    assert links["empty"]["eodash:stats"] == {"empty": {"items": 0}}
+    assert links["empty"]["stats"] == {"empty": {"items": 0}}
     assert "updated" not in links["empty"]
     assert links["group"]["updated"] == "2026-04-01T00:00:00Z"
-    assert links["group"]["eodash:stats"] == {
+    assert links["group"]["stats"] == {
         "flat": {"items": 2, "updated": "2026-04-01T00:00:00Z"},
         "empty": {"items": 0, "updated": "2026-04-01T00:00:00Z"},
         "places": {
@@ -128,7 +128,7 @@ def test_subcollection_locations_promoted_with_dates_and_counts(options: Options
     root = _build(options, "parent")
     link = _children(_load(root / "catalog.json"))["parent"]
     assert link["updated"] == "2026-04-05T00:00:00Z"
-    assert link["eodash:stats"] == {
+    assert link["stats"] == {
         "parent": {
             "items": 4,
             "updated": "2026-04-05T00:00:00Z",

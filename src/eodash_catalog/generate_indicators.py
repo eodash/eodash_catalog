@@ -236,7 +236,7 @@ def process_indicator_file(catalog_config: dict, file_path: str, catalog: Catalo
     add_base_overlay_info(parent_indicator, catalog_config, indicator_config)
     apply_collection_stats_and_updated(parent_indicator)
     if indicator_link := add_to_catalog(parent_indicator, catalog, {}, indicator_config):
-        indicator_link.extra_fields["eodash:stats"] = build_indicator_stats_tree(parent_indicator)
+        indicator_link.extra_fields["stats"] = build_indicator_stats_tree(parent_indicator)
 
 
 @retry((Exception), tries=3, delay=5, backoff=2, logger=LOGGER)

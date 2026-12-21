@@ -33,7 +33,7 @@ eodash_catalog --catalog example --catalog-endpoint https://example.org/staging/
 
 ## Product counts and update dates
 
-Each indicator's `child` link in the root `catalog.json` contains `eodash:stats`, keyed by collection ID. Each entry contains an `items` total and, if the collection has locations, a `locations` object keyed by location ID. Sum the collection-level `items` values for the indicator total; location counts are already included. The generator also writes `stats:items.count` to each `collection.json`. Counts cover STAC products in both JSON and GeoParquet output and exclude the synthetic empty-collection placeholder.
+Each indicator's `child` link in the root `catalog.json` contains `stats`, keyed by collection ID. Each entry contains an `items` total and, if the collection has locations, a `locations` object keyed by location ID. Sum the collection-level `items` values for the indicator total; location counts are already included. The generator also writes `stats:items.count` to each `collection.json`. Counts cover STAC products in both JSON and GeoParquet output and exclude the synthetic empty-collection placeholder.
 
 Set optional `LastUpdated` on an indicator, collection, location, or subcollection to publish `updated` as a UTC timestamp. A date without a time means midnight UTC. An explicit date overrides an inherited one. A parent without an explicit or inherited date uses its latest dated child; if no date is available, `updated` is omitted.
 
