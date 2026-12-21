@@ -6,7 +6,9 @@ Indicator generator to harvest information from endpoints and generate catalog
 
 import os
 import time
-from typing import Any
+from datetime import date
+from typing import Any, NotRequired, TypedDict
+from urllib.parse import urlparse
 
 import click
 from dotenv import load_dotenv
@@ -42,7 +44,9 @@ from eodash_catalog.utils import (
     Options,
     RaisingThread,
     add_single_item_if_collection_empty,
+    apply_collection_stats_and_updated,
     iter_len_at_least,
+    normalize_last_updated,
     read_config_file,
     recursive_save,
     retry,
@@ -164,6 +168,32 @@ def extract_indicator_info(parent_collection: Collection):
     parent_collection.summaries = Summaries(summaries)
 
 
+class LocationStats(TypedDict):
+    items: int
+    updated: NotRequired[str]
+
+
+class CollectionStats(LocationStats):
+    locations: NotRequired[dict[str, LocationStats]]
+
+
+def _item_stats(collection: Collection) -> LocationStats:
+    entry: LocationStats = {"items": collection.extra_fields["stats:items"]["count"]}
+    if updated := collection.extra_fields.get("updated"):
+        entry["updated"] = updated
+    return entry
+
+
+def build_indicator_stats_tree(indicator: Collection) -> dict[str, CollectionStats]:
+    tree: dict[str, CollectionStats] = {}
+    for collection in indicator.get_collections():
+        entry: CollectionStats = {**_item_stats(collection)}
+        if locations := {location.id: _item_stats(location) for location in collection.get_collections()}:
+            entry["locations"] = locations
+        tree[collection.id] = entry
+    return tree
+
+
 def process_indicator_file(catalog_config: dict, file_path: str, catalog: Catalog, options: Options):
     LOGGER.info(f"Processing indicator: {file_path}")
     indicator_config = read_config_file(file_path)
@@ -181,6 +211,7 @@ def process_indicator_file(catalog_config: dict, file_path: str, catalog: Catalo
                     "Disable" in indicator_config and collection in indicator_config["Disable"],
                     "Hidden" in indicator_config and collection in indicator_config["Hidden"],
                     coll_path_rel_to_root_catalog,
+                    inherited_last_updated=indicator_config.get("LastUpdated"),
                 )
             except Exception as e:
                 ind_name = indicator_config.get("Name")
@@ -203,7 +234,9 @@ def process_indicator_file(catalog_config: dict, file_path: str, catalog: Catalo
     add_process_info(parent_indicator, catalog_config, indicator_config)
     # add baselayer and overview information to indicator collection
     add_base_overlay_info(parent_indicator, catalog_config, indicator_config)
-    add_to_catalog(parent_indicator, catalog, {}, indicator_config)
+    apply_collection_stats_and_updated(parent_indicator)
+    if indicator_link := add_to_catalog(parent_indicator, catalog, {}, indicator_config):
+        indicator_link.extra_fields["stats"] = build_indicator_stats_tree(parent_indicator)
 
 
 @retry((Exception), tries=3, delay=5, backoff=2, logger=LOGGER)
@@ -357,9 +390,14 @@ def process_collection_file(
     disable=False,
     hidden=False,
     coll_path_rel_to_root_catalog: str = "",
+    *,
+    inherited_last_updated: str | date | None = None,
 ):
     LOGGER.info(f"Processing collection: {file_path}")
     collection_config = read_config_file(file_path)
+    updated = normalize_last_updated(collection_config.get("LastUpdated")) or normalize_last_updated(inherited_last_updated)
+    if updated:
+        collection_config["LastUpdated"] = updated
     if not coll_path_rel_to_root_catalog:
         # case when a single collection made the indicator
         coll_path_rel_to_root_catalog = collection_config["Name"]
@@ -374,6 +412,8 @@ def process_collection_file(
                     catalog,
                     options,
                 )
+                if updated:
+                    collection.extra_fields["updated"] = updated
                 if not options.gp:
                     add_single_item_if_collection_empty(endpoint_config, collection)
                 add_projection_info(endpoint_config, collection)
@@ -390,6 +430,7 @@ def process_collection_file(
                 )
                 if collection:
                     LOGGER.info(f"Recovered collection {collection.id} from previous deployment")
+                    _apply_fallback_updated(collection, collection_config, updated)
                     add_to_catalog(collection, catalog, endpoint_config, collection_config, disable, hidden)
                 else:
                     coll_name = collection_config.get("Name")
@@ -420,9 +461,8 @@ def process_collection_file(
                     "{}/{}".format(options.collectionspath, sub_coll_def["Collection"]),
                     parent_collection,
                     options,
-                    False,
-                    False,
-                    coll_path_rel_to_root_catalog,
+                    coll_path_rel_to_root_catalog=coll_path_rel_to_root_catalog,
+                    inherited_last_updated=sub_coll_def.get("LastUpdated") or updated,
                 )
                 # find link in parent collection to update metadata
                 for link in parent_collection.links:
@@ -443,29 +483,33 @@ def process_collection_file(
             else:
                 # create temp catalog to save collection
                 tmp_catalog = Catalog(id="tmp_catalog", description="temp catalog placeholder")
-                coll_path_rel_to_root_catalog = f"{coll_path_rel_to_root_catalog}/{sub_coll_def['Collection']}"
                 process_collection_file(
                     catalog_config,
                     "{}/{}".format(options.collectionspath, sub_coll_def["Collection"]),
                     tmp_catalog,
                     options,
-                    None,
-                    coll_path_rel_to_root_catalog,
+                    coll_path_rel_to_root_catalog=coll_path_rel_to_root_catalog,
+                    inherited_last_updated=sub_coll_def.get("LastUpdated") or updated,
                 )
                 child_sub = tmp_catalog.get_child(sub_coll_def["Identifier"])
-                if child_sub:
-                    links = child_sub.get_links()
-                    for link in links:
-                        # extract summary information
-                        if link.extra_fields.get("city"):
-                            locations.append(link.extra_fields["city"])
-                        if link.extra_fields.get("country"):
-                            if isinstance(link.extra_fields["country"], list):
-                                countries.extend(link.extra_fields["country"])
-                            else:
-                                countries.append(link.extra_fields["country"])
-
-                    parent_collection.add_links(links)
+                if isinstance(child_sub, Collection):
+                    for link in child_sub.get_links("child"):
+                        child = link.resolve_stac_object().target
+                        if not isinstance(child, Collection):
+                            continue
+                        if city := link.extra_fields.get("city"):
+                            locations.append(city)
+                        if country := link.extra_fields.get("country"):
+                            countries.extend(country if isinstance(country, list) else [country])
+                        if child_updated := child_sub.extra_fields.get("updated"):
+                            child.extra_fields.setdefault("updated", child_updated)
+                        # Moving the collection up a level must not break its local mirror.
+                        if parquet := child.assets.get("geoparquet"):
+                            parsed = urlparse(parquet.href)
+                            if not parsed.scheme and not parsed.netloc and not parsed.path.startswith("/"):
+                                parquet.href = f"../{child_sub.id}/{child.id}/{parquet.href.removeprefix('./')}"
+                        promoted_link = parent_collection.add_child(child, title=link.title)
+                        promoted_link.extra_fields.update(link.extra_fields)
 
         add_collection_information(catalog_config, parent_collection, collection_config, True)
         add_process_info(parent_collection, catalog_config, collection_config)
@@ -478,7 +522,17 @@ def process_collection_file(
                 "countries": list(set(countries)),
             }
         )
-        add_to_catalog(parent_collection, catalog, {}, collection_config)
+        add_to_catalog(parent_collection, catalog, {}, collection_config, disable, hidden)
+
+
+def _apply_fallback_updated(collection: Collection, config: dict, updated: str | None) -> None:
+    # Current configuration wins over dates inherited in a previous deployment.
+    if updated:
+        collection.extra_fields["updated"] = updated
+    locations = config.get("Locations")
+    overrides = {location.get("Identifier"): location.get("LastUpdated") for location in locations} if isinstance(locations, list) else {}
+    for child in collection.get_collections():
+        _apply_fallback_updated(child, {}, normalize_last_updated(overrides.get(child.id)) or updated)
 
 
 def add_to_catalog(
@@ -488,7 +542,7 @@ def add_to_catalog(
     collection_config: dict,
     disable=False,
     hidden=False,
-):
+) -> Link | None:
     # check if already in catalog, if it is do not re-add it
     # TODO: probably we should add to the catalog only when creating
     for cat_coll in catalog.get_collections():
@@ -542,6 +596,8 @@ def add_to_catalog(
             del link.extra_fields["thumbnail"]
 
     add_extra_fields(link, collection_config)
+    if updated := collection.extra_fields.get("updated"):
+        link.extra_fields["updated"] = updated
     return link
 
 
