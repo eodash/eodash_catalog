@@ -47,7 +47,6 @@ from eodash_catalog.utils import (
     get_tms_id,
     parse_datestring_to_tz_aware_datetime,
     replace_with_env_variables,
-    retrieveExtentFromWCS,
     retrieveExtentFromWMSWMTS,
     save_items,
     set_direct_item_count,
@@ -55,35 +54,6 @@ from eodash_catalog.utils import (
 )
 
 LOGGER = get_logger(__name__)
-
-
-def process_WCS_rasdaman_Endpoint(catalog_config: dict, endpoint_config: dict, collection_config: dict, catalog: Catalog) -> Collection:
-    collection = get_or_create_collection(catalog, collection_config["Name"], collection_config, catalog_config, endpoint_config)
-    bbox, datetimes = retrieveExtentFromWCS(
-        endpoint_config["EndPoint"],
-        endpoint_config["CoverageId"],
-        version=endpoint_config.get("Version", "2.0.1"),
-    )
-    for dt in datetimes:
-        item = Item(
-            id=format_datetime_to_isostring_zulu(dt),
-            bbox=bbox,
-            properties={},
-            geometry=None,
-            datetime=dt,
-        )
-        add_visualization_info(item, collection_config, endpoint_config, catalog_config, datetimes=[dt])
-        link = collection.add_item(item)
-        # bubble up information we want to the link
-        link.extra_fields["datetime"] = format_datetime_to_isostring_zulu(dt)
-
-    if datetimes:
-        collection.update_extent_from_items()
-    else:
-        LOGGER.warn(f"NO datetimes returned for collection: {endpoint_config['CoverageId']}!")
-
-    add_collection_information(catalog_config, collection, collection_config)
-    return collection
 
 
 def process_STAC_Datacube_Endpoint(
@@ -1204,38 +1174,6 @@ def add_visualization_info(
             link,
         )
         add_link_and_rasterform(stac_object, link, endpoint_config, catalog_config)
-    elif endpoint_config["Name"] == "rasdaman":
-        extra_fields.update(
-            {
-                "wms:layers": [endpoint_config["CoverageId"]],
-                "role": ["data"],
-            }
-        )
-        dimensions = {}
-        if dimensions_config := endpoint_config.get("Dimensions", {}):
-            for key, value in dimensions_config.items():
-                dimensions[key] = value
-        if datetimes is not None:
-            dimensions["TIME"] = format_datetime_to_isostring_zulu(datetimes[0])
-        if dimensions != {}:
-            extra_fields["wms:dimensions"] = dimensions
-        if endpoint_config.get("Styles"):
-            extra_fields["wms:styles"] = endpoint_config["Styles"]
-        media_type = endpoint_config.get("MediaType", "image/png")
-        endpoint_url = endpoint_config["EndPoint"]
-        # custom replacing of all ENV VARS present as template in URL as {VAR}
-        link = Link(
-            rel="wms",
-            target=endpoint_url,
-            media_type=media_type,
-            title=collection_config["Title"],
-            extra_fields=extra_fields,
-        )
-        add_projection_info(
-            endpoint_config,
-            link,
-        )
-        stac_object.add_link(link)
     elif endpoint_config["Name"] == "xcube":
         if endpoint_config["Type"] == "zarr":
             # either preset ColormapName of left as a template
