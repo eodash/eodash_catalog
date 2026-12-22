@@ -29,10 +29,17 @@ jobs:
       - name: Test
         run: cd tests && python -m pytest -p no:cacheprovider
       - if: github.ref == 'refs/heads/main'
+        name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.ref == 'refs/heads/main'
         name: Build and push latest docker image
-        run: |
-          IMAGE_ID=ghcr.io/${{ github.repository }}
-          VERSION=${{ github.ref_name }}
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u $ --password-stdin
-          docker build -t $IMAGE_ID:latest .
-          docker push $IMAGE_ID:latest
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ghcr.io/${{ github.repository }}:latest
